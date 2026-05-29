@@ -444,6 +444,68 @@ function GlyphExtent(texchar::TeXChar)
     return GlyphExtent(Rect2f((l, b), (r - l, t - b)), ascender, descender, hadvance)
 end
 
+# ── Text handler protocol ──────────────────────────────────────────────────────
+
+"""
+    AbstractTextHandler
+
+Abstract base type for pluggable text/math layout backends.
+
+A handler implements `compile_text` (narrow-input layout step) and optionally
+overrides `place_text!` (placement step).  The default `place_text!` handles any
+handler whose `compile_text` returns a `CompiledText`.  See the docstrings of
+those functions for the full protocol.
+"""
+abstract type AbstractTextHandler end
+
+"""
+    PlacedGlyph
+
+A single glyph placement request produced by `compile_text`.
+
+All positions and metric fields are in **em units** (i.e. relative to fontsize=1).
+`scale` is a dimensionless per-glyph multiplier (e.g. 0.7 for script-size glyphs in math).
+`color = nothing` means the glyph inherits the block-level plot colour.
+"""
+struct PlacedGlyph
+    glyph_index::UInt64
+    font::NativeFont
+    origin::Point2f       # em units; baseline origin
+    extent::GlyphExtent   # em units
+    scale::Float32        # dimensionless per-glyph scale (1.0 for normal size)
+    color::Union{Nothing, RGBAf}   # nothing ⇒ inherit block color
+end
+
+"""
+    PlacedRule
+
+A rule (line segment) placement request produced by `compile_text`.
+
+`start` and `stop` are the **centerline** endpoints in em units.  `thickness` is
+the full line thickness in em units.
+"""
+struct PlacedRule
+    start::Point2f     # em units, centerline
+    stop::Point2f      # em units, centerline
+    thickness::Float32  # em units
+end
+
+"""
+    CompiledText
+
+The result of `compile_text` — a size-independent, backend-neutral layout payload.
+
+All geometry is in **em units** (fontsize-independent).  `bounds` is the tight
+formula bounding box in em, used to compute halign/valign shifts in `place_text!`.
+Consumed by the Makie-provided default `place_text!` when the handler does not
+override it.
+"""
+struct CompiledText
+    glyphs::Vector{PlacedGlyph}
+    rules::Vector{PlacedRule}
+    bounds::Rect2f          # tight em bounds, used for halign/valign
+end
+
 """
     GlyphCollection
 

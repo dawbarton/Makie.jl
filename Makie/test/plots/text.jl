@@ -225,3 +225,53 @@ end
         @test length(unique([a, b, c])) == 2
     end
 end
+
+@testset "Text handler protocol types" begin
+    @test isabstracttype(Makie.AbstractTextHandler)
+    @test isconcretetype(Makie.PlacedGlyph)
+    @test isconcretetype(Makie.PlacedRule)
+    @test isconcretetype(Makie.CompiledText)
+end
+
+@testset "compile_text and place_compiled_text!" begin
+    using Makie.FreeTypeAbstraction
+    font = Makie.defaultfont()
+    glyph_id = UInt64(FreeTypeAbstraction.glyph_index(font, 'x'))
+    ext = Makie.GlyphExtent(font, 'x')
+    g = Makie.PlacedGlyph(glyph_id, font, Point2f(0, 0), ext, 1.0f0, nothing)
+    r = Makie.PlacedRule(Point2f(0, 0.2f0), Point2f(0.8f0, 0.2f0), 0.05f0)
+    bounds = Rect2f(0.0f0, -0.2f0, 0.8f0, 1.2f0)
+    ct = Makie.CompiledText([g], [r], bounds)
+
+    @test length(ct.glyphs) == 1
+    @test length(ct.rules) == 1
+    @test ct.bounds ≈ bounds
+
+    # place_compiled_text! populates output arrays correctly.
+    outputs = (
+        glyphcollections = Makie.GlyphCollection[],
+        glyphindices = UInt64[],
+        font_per_char = Makie.NativeFont[],
+        glyph_origins = Point3f[],
+        glyph_extents = Makie.GlyphExtent[],
+        text_blocks = UnitRange{Int64}[],
+        text_color = RGBAf[],
+        text_rotation = Quaternionf[],
+        text_scales = Vec2f[],
+        text_strokewidth = Float32[],
+        text_strokecolor = RGBAf[],
+        text_specs = PlotSpec[],
+        text_spec_block_indices = Int[],
+        text_spec_bboxes = Rect3d[],
+    )
+    rot = Quaternionf(0, 0, 0, 1)
+    Makie.place_compiled_text!(
+        outputs, 1, ct,
+        20.0f0, (:left, :bottom), rot, Vec3f(0), RGBAf(0, 0, 0, 1),
+        RGBAf(0, 0, 0, 0), 0.0f0,
+    )
+    @test length(outputs.glyphindices) == 1
+    @test length(outputs.text_blocks) == 1
+    @test length(outputs.text_specs) == 1   # one rule → one LineSegments spec
+    @test outputs.glyphindices[1] == glyph_id
+end

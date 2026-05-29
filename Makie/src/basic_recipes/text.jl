@@ -23,20 +23,24 @@ function shift_text_spec(::Val, spec::PlotSpec, offset::Point3f)
 end
 
 """
-    compile_text(handler, src, color, fontsize, lineheight) -> payload | nothing
+    compile_text(handler, src, font, fonts, fontsize, lineheight, justification,
+                 word_wrap_width) -> CompiledText | nothing
 
 Engine-side step for a `text_handler`. Define methods dispatching on the input
-type the handler accepts (e.g. `LaTeXString`, `TypstString`, ...). Return an
-opaque payload the handler's `place_text!` later consumes, or `nothing` to
-fall through to the default glyph layout.
+type the handler accepts (e.g. `LaTeXString`, `TypstString`, ...). Return a
+`CompiledText` (or any custom payload) that `place_text!` later consumes, or
+`nothing` to fall through to the default glyph layout for this element.
 
-Receives only the attributes that affect the rendered bytes — anything else
-(rotation, align, offset, ...) is for `place_text!`. Runs in a separate
-compute node so attribute changes that don't affect the engine output don't
-re-fire it.
+Receives only the attributes that affect the rendered bytes — colour and display
+attributes (rotation, align, offset, strokecolor, …) are for `place_text!` and
+must NOT appear here.  Runs in a dedicated compute node so display-only changes
+never re-fire the layout engine.
+
+`font` and `fonts` are the resolved plot font and font namespace; the handler
+maps these to whatever internal font representation it needs.
 """
 function compile_text end
-compile_text(handler, src, color, fontsize, lineheight) = nothing
+compile_text(handler, src, font, fonts, fontsize, lineheight, justification, word_wrap_width) = nothing
 
 """
     place_text!(handler, outputs, i, N, compiled, fontsize, font, align, rotation,
@@ -45,8 +49,104 @@ compile_text(handler, src, color, fontsize, lineheight) = nothing
 
 Placement step. Receives the payload from `compile_text` plus the full
 attribute list and pushes to `outputs.text_specs`, `outputs.text_blocks`, etc.
+
+A default method is provided for `compiled::CompiledText` payloads (see
+`place_compiled_text!`). Handlers with custom payload types override this.
 """
 function place_text! end
+
+"""
+    place_compiled_text!(outputs, i, c::CompiledText, fontsize, align, rotation,
+                         offset, color, strokecolor, strokewidth)
+
+Convert a `CompiledText` payload (em-unit geometry) into the flat output arrays
+consumed by Makie's rendering pipeline.
+
+Glyphs are positioned in markerspace pixels by: applying the alignment shift
+derived from `c.bounds`, scaling em→px by `fontsize`, and applying `rotation`.
+The plot-level `offset` is included for rules (as `LineSegments` specs) but not
+for glyphs — it is added later by the `:marker_offset` compute node.
+"""
+function place_compiled_text!(
+        outputs::NamedTuple, i,
+        c::CompiledText,
+        fontsize, align, rotation, offset, color, strokecolor, strokewidth,
+    )
+    fs = Float32(sv_getindex(fontsize, i))
+    halign, valign = sv_getindex(align, i)
+    rot = sv_getindex(rotation, i)
+    col = sv_getindex(color, i)
+    sc = sv_getindex(strokecolor, i)
+    sw = sv_getindex(strokewidth, i)
+    off = sv_getindex(offset, i)
+
+    # Alignment shift: formula bounds in em → px, then align.
+    bb = c.bounds
+    xshift = get_xshift(bb.origin[1] * fs, (bb.origin[1] + bb.widths[1]) * fs, halign)
+    yshift = get_yshift(bb.origin[2] * fs, (bb.origin[2] + bb.widths[2]) * fs, valign, default = 0.0f0)
+
+    curr = length(outputs.glyphindices)
+    n = length(c.glyphs)
+    block = (curr + 1):(curr + n)
+
+    for g in c.glyphs
+        # em → px, subtract alignment shift, apply rotation.
+        origin_px = rot * Point3f(g.origin[1] * fs - xshift, g.origin[2] * fs - yshift, 0.0f0)
+        push!(outputs.glyphindices, g.glyph_index)
+        push!(outputs.font_per_char, g.font)
+        push!(outputs.glyph_origins, origin_px)
+        push!(outputs.glyph_extents, g.extent)
+        push!(outputs.text_color, g.color !== nothing ? g.color : col)
+        push!(outputs.text_rotation, rot)
+        push!(outputs.text_scales, Vec2f(g.scale * fs))
+        push!(outputs.text_strokecolor, sc)
+        push!(outputs.text_strokewidth, sw)
+    end
+
+    gc = GlyphCollection(
+        outputs.glyphindices[block],
+        outputs.font_per_char[block],
+        outputs.glyph_origins[block],
+        outputs.glyph_extents[block],
+        outputs.text_scales[block],
+        rot, col, sc, sw,
+    )
+    push!(outputs.glyphcollections, gc)
+    push!(outputs.text_blocks, block)
+
+    # Emit rules as LineSegments PlotSpec (offset is included here).
+    isempty(c.rules) && return
+    points = Point3f[]
+    widths = Float32[]
+    rule_colors = RGBAf[]
+    bbox = Rect3d()
+    for rule in c.rules
+        p0 = rot * Point3f(rule.start[1] * fs - xshift, rule.start[2] * fs - yshift, 0.0f0) + to_ndim(Point3f, off, 0)
+        p1 = rot * Point3f(rule.stop[1] * fs - xshift, rule.stop[2] * fs - yshift, 0.0f0) + to_ndim(Point3f, off, 0)
+        w = Float32(rule.thickness * fs)
+        push!(points, p0, p1)
+        push!(widths, w, w)
+        push!(rule_colors, col, col)
+        lo = min.(p0, p1) .- 0.5f0 * w
+        hi = max.(p0, p1) .+ 0.5f0 * w
+        bbox = update_boundingbox(bbox, Rect3d(Point3d(lo), Vec3d(hi .- lo)))
+    end
+    push!(outputs.text_specs, PlotSpec(:LineSegments, points; linewidth = widths, color = rule_colors))
+    push!(outputs.text_spec_block_indices, length(outputs.text_blocks))
+    push!(outputs.text_spec_bboxes, bbox)
+    return
+end
+
+# Default placement for any handler returning a CompiledText.
+function place_text!(
+        handler, outputs, i, N, c::CompiledText,
+        fontsize, font, align, rotation, justification,
+        lineheight, word_wrap_width, offset, fonts,
+        color, strokecolor, strokewidth,
+    )
+    place_compiled_text!(outputs, i, c, fontsize, align, rotation, offset, color, strokecolor, strokewidth)
+    return
+end
 
 # We sort out position vs string(-like) vs mixed arguments before convert_arguments,
 # so that we only get positions here
@@ -419,20 +519,25 @@ function register_text_computations!(attr::ComputeGraph)
     add_computation!(attr, Val(:computed_color))
 
     # Narrow-input handler compile node: only re-fires when something that
-    # changes the rendered bytes changes. Rotation/align/offset/etc. don't.
+    # changes the rendered bytes changes.  Colour, rotation, align, offset, and
+    # strokecolor are intentionally excluded — they belong in `place_text!`.
     # `compile_text` returns `nothing` by default; handlers override on the
     # input types they accept (e.g. `LaTeXString`, `TypstString`).
     map!(
-        attr, [:input_text, :text_handler, :computed_color, :fontsize, :lineheight],
+        attr,
+        [:input_text, :text_handler, :selected_font, :fonts, :fontsize, :lineheight, :justification, :word_wrap_width],
         :compiled_text_blocks,
-    ) do texts, handler, colors, fontsizes, lineheights
+    ) do texts, handler, selected_font, fonts_val, fontsizes, lineheights, justifications, wwwidths
         handler === nothing && return Any[]
         return Any[
             compile_text(
                     handler, str,
-                    sv_getindex(colors, i),
+                    sv_getindex(selected_font, i),
+                    sv_getindex(fonts_val, i),
                     sv_getindex(fontsizes, i),
                     sv_getindex(lineheights, i),
+                    sv_getindex(justifications, i),
+                    sv_getindex(wwwidths, i),
                 ) for (i, str) in enumerate(texts)
         ]
     end

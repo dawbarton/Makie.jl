@@ -513,6 +513,10 @@ export widths, decompose
 # building blocks for series recipes
 export PlotSpec
 
+# Text handler protocol
+export AbstractTextHandler, PlacedGlyph, PlacedRule, CompiledText
+export compile_text, place_text!, place_compiled_text!
+
 export plot!, plot
 export abline! # until deprecation removal
 

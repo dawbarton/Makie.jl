@@ -626,12 +626,13 @@ Plots one or multiple texts passed via the `text` keyword.
     word_wrap_width = -1
     """
     Optional handler intercepting individual text blocks in place of the default
-    MathTeXEngine glyph layout. Must implement `Makie.compile_text` (narrow inputs:
-    src, color, fontsize, lineheight) and `Makie.place_text!` (placement),
-    dispatching on the input types the handler accepts (e.g. `LaTeXString`,
-    `TypstString`). Returns `nothing` from `compile_text` to fall through to the
-    glyph path for inputs the handler doesn't claim. `nothing` (default) keeps
-    the MathTeXEngine path for everything.
+    glyph layout. Must implement `Makie.compile_text` (narrow inputs:
+    src, font, fonts, fontsize, lineheight, justification, word_wrap_width)
+    and optionally `Makie.place_text!` (placement, default provided for
+    `CompiledText` payloads). Dispatches on the input types the handler accepts
+    (e.g. `LaTeXString`, `TypstString`). Returns `nothing` from `compile_text`
+    to fall through to the default glyph path for inputs the handler doesn't
+    claim. `nothing` (default) keeps the standard MathTeXEngine path.
     """
     text_handler = @inherit text_handler
     mixin_generic_plot_attributes()...
