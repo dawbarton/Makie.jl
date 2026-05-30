@@ -289,6 +289,15 @@ function append_tex_linesegment_data!(
             push!(outputs.linewidths, fontsize * h.thickness, fontsize * h.thickness)
             push!(outputs.linecolors, color, color)
             push!(outputs.lineindices, block_idx => pos_idx, block_idx => pos_idx)
+        elseif element isa MathTeXEngine.VLine
+            v = element
+            x, y = position
+            p0 = rotation * to_ndim(Point3f, fontsize .* Point2f(x, y) .- tex_offset, 0) .+ offset
+            p1 = rotation * to_ndim(Point3f, fontsize .* Point2f(x, y + v.height) .- tex_offset, 0) .+ offset
+            push!(outputs.linesegments, p0, p1)
+            push!(outputs.linewidths, fontsize * v.thickness, fontsize * v.thickness)
+            push!(outputs.linecolors, color, color)
+            push!(outputs.lineindices, block_idx => pos_idx, block_idx => pos_idx)
         end
     end
     return nothing
